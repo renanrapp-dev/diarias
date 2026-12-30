@@ -378,9 +378,9 @@ body.test-mode .eye-btn{background:#f59e0b;color:#231a00}
 .nav-ic{position:relative;display:inline-flex}
 .badge{position:absolute;top:-6px;right:-11px;min-width:18px;height:18px;padding:0 5px;border-radius:99px;background:var(--bad);color:#fff;font-size:11px;font-weight:800;display:grid;place-items:center;line-height:1}
 /* toast com desfazer */
-.toast{display:flex;align-items:center;gap:12px;text-align:left}
+.toast{display:flex;align-items:center;gap:12px;text-align:left;pointer-events:none}
 .toast .tmsg{flex:1;min-width:0}
-.tundo{flex:none;min-height:40px;padding:0 14px;border-radius:12px;background:color-mix(in srgb,var(--bg) 18%,transparent);color:var(--bg);font-weight:800}
+.tundo{flex:none;min-height:44px;padding:0 14px;border-radius:12px;background:color-mix(in srgb,var(--bg) 18%,transparent);color:var(--bg);font-weight:800;pointer-events:auto}
 /* card de status + quinzena (grid defensivo: nada vaza em 320–430px) */
 .statuscard{gap:14px;overflow:hidden}
 .statuscard .next{min-width:0;max-width:100%}

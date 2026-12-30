@@ -115,7 +115,8 @@
       } }, 'Desfazer'));
     }
     document.body.append(t);
-    clearTimeout(toastT); toastT = setTimeout(() => t.remove(), opts.undo ? 6000 : (opts.long ? 6000 : 2600));
+    const undoMs = /exclu/i.test(msg) ? 4000 : 2000;
+    clearTimeout(toastT); toastT = setTimeout(() => t.remove(), opts.undo ? undoMs : (opts.long ? 5000 : 2000));
   }
 
 
