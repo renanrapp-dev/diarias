@@ -1150,6 +1150,183 @@ details.histmonth summary .paygroup-head{padding-bottom:2px}
 
 </script>
 <script>
+/* Nuvem do Diárias (Firebase): login opcional e sincronização do estado.
+   Sem login ou sem internet, o app funciona 100% offline como sempre.
+   O SDK só é carregado sob demanda, via CDN, para não pesar nem quebrar o offline.
+   Regras do Firestore (publicadas pelo dono do projeto): só o usuário logado
+   lê/escreve em usuarios/{uid}/**. Documento: usuarios/{uid}/apps/diarias. */
+(function () {
+  'use strict';
+  const CONFIG = {
+    apiKey: 'AIzaSyBl3IsEcQctUHGDwdQXeQ5VwzFhUMma1yk',
+    authDomain: 'apps-renan1.firebaseapp.com',
+    projectId: 'apps-renan1',
+    storageBucket: 'apps-renan1.firebasestorage.app',
+    messagingSenderId: '977513667939',
+    appId: '1:977513667939:web:d515a9ba186d7720384756'
+  };
+  const SDK = 'https://www.gstatic.com/firebasejs/10.14.1/';
+  const META_KEY = 'diarias.cloud.v1'; // {uid, email, lastSyncAt, lastChangeAt}
+  const BACKUP_KEY = 'diarias.v1.antes-da-nuvem';
+
+  /* Decisão de sincronização (pura, testável):
+     localAt/cloudAt = carimbos (ms) da última alteração de cada lado;
+     hasLocal/hasCloud = existe dado de verdade (empresas ou lançamentos).
+     Retorna: 'upload' (local vence), 'download' (nuvem vence), 'same' (nada a fazer). */
+  function decideSync(localAt, cloudAt, hasLocal, hasCloud) {
+    if (!hasCloud && !hasLocal) return 'same';
+    if (!hasCloud) return 'upload';          // primeira subida: cópia do aparelho
+    if (!hasLocal) return 'download';        // aparelho novo/vazio: baixa da nuvem
+    if ((cloudAt || 0) > (localAt || 0)) return 'download';
+    if ((localAt || 0) > (cloudAt || 0)) return 'upload';
+    return 'same';
+  }
+  const hasData = s => !!(s && ((s.companies || []).length || (s.entries || []).length));
+
+  let fb = null;          // {auth, db, fns}
+  let user = null;        // usuário logado (ou null)
+  let status = 'sem-login'; // sem-login | sincronizando | sincronizado | offline | erro
+  let statusDetail = '';
+  let hooks = null;       // {getState, setState, isTestMode, onStatus}
+  let pushTimer = null;
+  let applyingRemote = false;
+
+  const meta = () => { try { return JSON.parse(localStorage.getItem(META_KEY)) || {}; } catch (_) { return {}; } };
+  const saveMeta = patch => { try { localStorage.setItem(META_KEY, JSON.stringify(Object.assign(meta(), patch))); } catch (_) { /* ok */ } };
+  function setStatus(s, detail) {
+    status = s; statusDetail = detail || '';
+    if (hooks && hooks.onStatus) { try { hooks.onStatus(status, statusDetail, user); } catch (_) { /* ok */ } }
+  }
+
+  async function loadSdk() {
+    if (fb) return fb;
+    const [appMod, authMod, fsMod] = await Promise.all([
+      import(SDK + 'firebase-app.js'),
+      import(SDK + 'firebase-auth.js'),
+      import(SDK + 'firebase-firestore.js')
+    ]);
+    const app = appMod.initializeApp(CONFIG);
+    fb = {
+      auth: authMod.getAuth(app),
+      db: fsMod.getFirestore(app),
+      fns: { authMod, fsMod }
+    };
+    return fb;
+  }
+  const docRef = () => fb.fns.fsMod.doc(fb.db, 'usuarios', user.uid, 'apps', 'diarias');
+
+  const isPreview = () => typeof window !== 'undefined' && window.__PREVIEW__;
+  async function pull() {
+    if (!user || !hooks || hooks.isTestMode() || isPreview()) return;
+    setStatus('sincronizando');
+    try {
+      const snap = await fb.fns.fsMod.getDoc(docRef());
+      const cloud = snap.exists() ? snap.data() : null;
+      const local = hooks.getState();
+      const m = meta();
+      const action = decideSync(m.lastChangeAt || 0, cloud && cloud.updatedAt, hasData(local), !!(cloud && hasData(cloud.data)));
+      if (action === 'download') {
+        // guarda o que estava no aparelho antes de substituir, para nada sumir em silêncio
+        try { localStorage.setItem(BACKUP_KEY, JSON.stringify(local)); } catch (_) { /* ok */ }
+        applyingRemote = true;
+        hooks.setState(cloud.data);
+        applyingRemote = false;
+        saveMeta({ lastChangeAt: cloud.updatedAt || Date.now(), lastSyncAt: Date.now() });
+      } else if (action === 'upload') {
+        await pushNow();
+        return;
+      } else {
+        saveMeta({ lastSyncAt: Date.now() });
+      }
+      setStatus('sincronizado');
+    } catch (e) {
+      setStatus(navigator.onLine === false ? 'offline' : 'erro', String(e && e.message || e));
+    }
+  }
+
+  async function pushNow() {
+    if (!user || !hooks || hooks.isTestMode() || applyingRemote || isPreview()) return;
+    setStatus('sincronizando');
+    try {
+      const now = Date.now();
+      await fb.fns.fsMod.setDoc(docRef(), { data: hooks.getState(), updatedAt: now, app: 'diarias' });
+      saveMeta({ lastChangeAt: now, lastSyncAt: now });
+      setStatus('sincronizado');
+    } catch (e) {
+      setStatus(navigator.onLine === false ? 'offline' : 'erro', String(e && e.message || e));
+    }
+  }
+
+  /* Chamado pelo app a cada save() local. */
+  function notifyLocalChange() {
+    if (applyingRemote || (hooks && hooks.isTestMode())) return;
+    saveMeta({ lastChangeAt: Date.now() });
+    if (!user) return;
+    clearTimeout(pushTimer);
+    pushTimer = setTimeout(pushNow, 1500);
+  }
+
+  async function init(h) {
+    hooks = h;
+    if (isPreview()) { setStatus('sem-login'); return; }
+    // Só carrega o SDK se já houve login neste aparelho, para o uso offline/sem conta ficar leve.
+    if (!meta().uid) { setStatus('sem-login'); return; }
+    try {
+      await loadSdk();
+      fb.fns.authMod.onAuthStateChanged(fb.auth, u => {
+        user = u || null;
+        if (user) { saveMeta({ uid: user.uid, email: user.email }); pull(); }
+        else setStatus('sem-login');
+      });
+    } catch (e) {
+      setStatus('offline', String(e && e.message || e));
+    }
+  }
+
+  async function signIn(email, password) {
+    await loadSdk();
+    const cred = await fb.fns.authMod.signInWithEmailAndPassword(fb.auth, email, password);
+    user = cred.user;
+    saveMeta({ uid: user.uid, email: user.email });
+    await pull();
+    return user;
+  }
+  async function signUp(email, password) {
+    await loadSdk();
+    const cred = await fb.fns.authMod.createUserWithEmailAndPassword(fb.auth, email, password);
+    user = cred.user;
+    saveMeta({ uid: user.uid, email: user.email });
+    await pull();
+    return user;
+  }
+  async function signOut() {
+    if (fb) await fb.fns.authMod.signOut(fb.auth);
+    user = null;
+    saveMeta({ uid: null, email: null });
+    setStatus('sem-login');
+  }
+  async function resetPassword(email) {
+    await loadSdk();
+    await fb.fns.authMod.sendPasswordResetEmail(fb.auth, email);
+  }
+  /* Ao voltar para o app: confere se a nuvem tem algo mais novo. */
+  function onVisible() { if (user) pull(); }
+
+  const api = {
+    init, signIn, signUp, signOut, resetPassword, notifyLocalChange, onVisible,
+    syncNow: () => pull(),
+    get status() { return status; },
+    get statusDetail() { return statusDetail; },
+    get user() { return user; },
+    get email() { return (user && user.email) || meta().email || null; },
+    decideSync, hasData, CONFIG
+  };
+  if (typeof window !== 'undefined') window.Cloud = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})();
+
+</script>
+<script>
 /* Interface do app "Diárias". Depende de Core (core.js). */
 (function () {
   'use strict';
@@ -1191,6 +1368,7 @@ details.histmonth summary .paygroup-head{padding-bottom:2px}
   function save() {
     if (testMode) return; // isolamento: o teste nunca grava por cima dos dados reais
     try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Não foi possível salvar neste navegador'); }
+    if (window.Cloud) window.Cloud.notifyLocalChange();
   }
   const uid = () => Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-4);
   const comp = id => S.companies.find(c => c.id === id);
@@ -1753,7 +1931,7 @@ details.histmonth summary .paygroup-head{padding-bottom:2px}
         h('div', { class: 'qmain' }, h('div', { class: 'qtotal num' }, money(f.total)), h('div', { class: 'sm mut qsub' }, f.days ? `${f.days} dia${f.days > 1 ? 's' : ''} lançado${f.days > 1 ? 's' : ''} · média ${money(f.avg)}/dia` : 'Nada lançado nesta quinzena ainda')),
         f.days && f.remaining ? h('div', { class: 'qproj' }, h('div', { class: 'xs mut' }, 'PROJEÇÃO'), h('b', { class: 'num' }, money(f.projection)), h('div', { class: 'xs mut qproj-sub' }, `estimativa · ${f.remaining} dia${f.remaining > 1 ? 's' : ''} útil${f.remaining > 1 ? 'eis' : ''} restante${f.remaining > 1 ? 's' : ''}`)) : null)));
     const meta = respiraMeta();
-    if (meta) card.append(h('a', { class: 'respirameta', href: '../mapa-das-dividas/' },
+    if (meta) card.append(h('a', { class: 'respirameta', href: '../respira/' },
       h('span', { class: 'grow sm' }, meta.falta > 0
         ? h('span', null, h('b', null, `Respira · dia ${meta.dueDay}: `), `faltam ${money(meta.falta)} para cobrir${meta.diarias ? ` ≈ ${meta.diarias} diária${meta.diarias > 1 ? 's' : ''} sua${meta.diarias > 1 ? 's' : ''}` : ''}`)
         : h('span', null, h('b', null, `Respira · dia ${meta.dueDay}: `), 'coberto ✓')),
@@ -2503,7 +2681,8 @@ details.histmonth summary .paygroup-head{padding-bottom:2px}
       rowBtn('Feriados', 'Nacionais automáticos e extras', openHolidays),
       rowBtn('Importar lançamentos', 'Colar texto como “08/10 190 60”', openImport),
       h('button', { class: 'item', onclick: openBackup }, h('span', { class: 'grow' }, h('b', null, 'Backup'), h('span', { class: 'sm mut' }, backupLabel())), backupLate() ? h('span', { class: 'pill warn' }, 'Atrasado') : null, icon('right')),
-      h('a', { class: 'item', href: '../mapa-das-dividas/', style: 'text-decoration:none;color:inherit' },
+      h('button', { class: 'item', onclick: openCloud }, h('span', { class: 'grow' }, h('b', null, 'Nuvem e sincronização'), h('span', { class: 'sm mut' }, cloudLabel())), icon('right')),
+      h('a', { class: 'item', href: '../respira/', style: 'text-decoration:none;color:inherit' },
         h('span', { class: 'grow' }, h('b', null, 'Respira'), h('span', { class: 'sm mut' }, 'Suas contas dia 10 e 20; pagamentos daqui entram lá')), icon('right')));
     const danger = h('section', { class: 'card stack' }, h('div', { class: 'sm mut' }, 'Apaga empresas, lançamentos, folgas e ajustes deste aparelho.'),
       twoStep('Limpar tudo', 'Sim, apagar tudo de vez', () => { S = C.blank(); ui.draft = null; ui.cal = null; save(); toast('Tudo apagado'); render(); }));
@@ -2826,6 +3005,68 @@ details.histmonth summary .paygroup-head{padding-bottom:2px}
     const a = h('a', { href: URL.createObjectURL(blob), download: name });
     document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
     toast('Backup exportado');
+  }
+
+  /* ---------- nuvem (Firebase) ---------- */
+  const cloudLabel = () => {
+    if (!window.Cloud) return 'Sincronizar entre aparelhos';
+    const st = window.Cloud.status;
+    if (st === 'sincronizado') return `Sincronizado · ${window.Cloud.email || ''}`;
+    if (st === 'sincronizando') return 'Sincronizando…';
+    if (st === 'offline') return 'Sem internet — sincroniza quando voltar';
+    if (st === 'erro') return 'Não consegui sincronizar — toque para ver';
+    return window.Cloud.email ? `Conta ${window.Cloud.email}` : 'Entrar para sincronizar entre aparelhos';
+  };
+  function openCloud() {
+    if (testMode) { toast('Nuvem fica desligada no modo teste, para não misturar com seus dados reais', { long: true }); return; }
+    const body = h('div', { class: 'stack' });
+    function build() {
+      body.replaceChildren();
+      const logged = window.Cloud && window.Cloud.user;
+      if (logged) {
+        body.append(
+          h('div', { class: 'card stack' },
+            h('b', null, 'Conta conectada'),
+            h('div', { class: 'sm mut' }, window.Cloud.email || ''),
+            h('div', { class: 'sm mut' }, cloudLabel())),
+          h('button', { class: 'btn pri block', type: 'button', onclick: async () => { await window.Cloud.syncNow(); build(); toast('Sincronização conferida'); } }, 'Sincronizar agora'),
+          h('div', { class: 'sm mut' }, 'Seus dados sobem para a sua conta e aparecem em qualquer aparelho onde você entrar com o mesmo e-mail e senha. Sem internet, o app continua funcionando e sincroniza quando a conexão voltar.'),
+          twoStep('Sair da conta', 'Sair neste aparelho (os dados ficam)', async () => { await window.Cloud.signOut(); toast('Você saiu da conta neste aparelho'); build(); }));
+        return;
+      }
+      const emailIn = h('input', { type: 'email', autocomplete: 'email', placeholder: 'seu@email.com', 'aria-label': 'E-mail' });
+      const passIn = h('input', { type: 'password', autocomplete: 'current-password', placeholder: 'Sua senha', 'aria-label': 'Senha' });
+      const err = h('div', { class: 'sm', style: 'color:var(--bad)' });
+      const busy = h('div', { class: 'sm mut' });
+      const friendly = e => {
+        const m = String(e && e.code || e && e.message || e);
+        if (/wrong-password|invalid-credential|user-not-found/.test(m)) return 'E-mail ou senha não conferem. Se ainda não tem conta, toque em "Criar conta".';
+        if (/email-already-in-use/.test(m)) return 'Esse e-mail já tem conta. Toque em "Entrar".';
+        if (/weak-password/.test(m)) return 'Senha fraca: use pelo menos 6 caracteres.';
+        if (/invalid-email/.test(m)) return 'Confira o e-mail digitado.';
+        if (/network/.test(m)) return 'Sem internet agora. Tente de novo quando a conexão voltar.';
+        return 'Não deu certo agora. Tente de novo em instantes.';
+      };
+      const go = async fn => {
+        err.textContent = ''; busy.textContent = 'Conectando…';
+        try { await fn(emailIn.value.trim(), passIn.value); toast('Conta conectada — sincronizando seus dados'); build(); }
+        catch (e) { busy.textContent = ''; err.textContent = friendly(e); }
+      };
+      body.append(
+        h('div', { class: 'sm mut' }, 'Entre com e-mail e senha para guardar seus dados na nuvem e usar o mesmo Diárias em outro aparelho. Sem conta, o app continua funcionando só neste aparelho, como sempre.'),
+        field('E-mail', emailIn),
+        field('Senha', passIn),
+        err, busy,
+        h('button', { class: 'btn pri block', type: 'button', onclick: () => go(window.Cloud.signIn) }, 'Entrar'),
+        h('button', { class: 'btn block', type: 'button', onclick: () => go(window.Cloud.signUp) }, 'Criar conta'),
+        h('button', { class: 'btn block', type: 'button', onclick: async () => {
+          if (!emailIn.value.trim()) { err.textContent = 'Digite seu e-mail para receber o link de redefinir a senha.'; return; }
+          try { await window.Cloud.resetPassword(emailIn.value.trim()); toast('Link enviado para o seu e-mail'); }
+          catch (e) { err.textContent = friendly(e); }
+        } }, 'Esqueci minha senha'));
+    }
+    build();
+    openSheet('Nuvem e sincronização', body);
   }
 
   /* ---------- CLT ---------- */
@@ -3341,7 +3582,22 @@ details.histmonth summary .paygroup-head{padding-bottom:2px}
       if (suppressPop) { suppressPop = false; return; }
       if (sheetEl) { sheetPushed = false; closeSheet(false, true); }
     });
-    document.addEventListener('visibilitychange', () => { if (!document.hidden && !sheetEl) render(); });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) return;
+      if (window.Cloud) window.Cloud.onVisible();
+      if (!sheetEl) render();
+    });
+    if (window.Cloud) window.Cloud.init({
+      getState: () => S,
+      setState: data => {
+        S = C.migrate(data); ui.draft = null;
+        try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (_) { /* ok */ }
+        applyAccent(); render();
+        toast('Dados atualizados da nuvem');
+      },
+      isTestMode: () => testMode,
+      onStatus: () => { if (ui.tab === 'biz' && !sheetEl) render(); }
+    });
   }
   window.__diarias = { get state() { return S; }, get testMode() { return testMode; }, ui, render, C, toggleTestMode };
   boot();

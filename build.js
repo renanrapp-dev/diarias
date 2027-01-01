@@ -8,6 +8,7 @@ const out = p('index.tpl.html')
   .replace('__FONT__', () => font)
   .replace('/*CSS*/', () => p('style.css'))
   .replace('/*CORE*/', () => p('core.js'))
+  .replace('/*CLOUD*/', () => p('cloud.js'))
   .replace('/*APP*/', () => p('app.js'));
 fs.writeFileSync(path.join(__dirname, 'index.html'), out);
 console.log('index.html gerado:', (Buffer.byteLength(out) / 1024).toFixed(0) + ' KB');

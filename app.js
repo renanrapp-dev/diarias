@@ -39,6 +39,7 @@
   function save() {
     if (testMode) return; // isolamento: o teste nunca grava por cima dos dados reais
     try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Não foi possível salvar neste navegador'); }
+    if (window.Cloud) window.Cloud.notifyLocalChange();
   }
   const uid = () => Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-4);
   const comp = id => S.companies.find(c => c.id === id);
@@ -601,7 +602,7 @@
         h('div', { class: 'qmain' }, h('div', { class: 'qtotal num' }, money(f.total)), h('div', { class: 'sm mut qsub' }, f.days ? `${f.days} dia${f.days > 1 ? 's' : ''} lançado${f.days > 1 ? 's' : ''} · média ${money(f.avg)}/dia` : 'Nada lançado nesta quinzena ainda')),
         f.days && f.remaining ? h('div', { class: 'qproj' }, h('div', { class: 'xs mut' }, 'PROJEÇÃO'), h('b', { class: 'num' }, money(f.projection)), h('div', { class: 'xs mut qproj-sub' }, `estimativa · ${f.remaining} dia${f.remaining > 1 ? 's' : ''} útil${f.remaining > 1 ? 'eis' : ''} restante${f.remaining > 1 ? 's' : ''}`)) : null)));
     const meta = respiraMeta();
-    if (meta) card.append(h('a', { class: 'respirameta', href: '../mapa-das-dividas/' },
+    if (meta) card.append(h('a', { class: 'respirameta', href: '../respira/' },
       h('span', { class: 'grow sm' }, meta.falta > 0
         ? h('span', null, h('b', null, `Respira · dia ${meta.dueDay}: `), `faltam ${money(meta.falta)} para cobrir${meta.diarias ? ` ≈ ${meta.diarias} diária${meta.diarias > 1 ? 's' : ''} sua${meta.diarias > 1 ? 's' : ''}` : ''}`)
         : h('span', null, h('b', null, `Respira · dia ${meta.dueDay}: `), 'coberto ✓')),
@@ -1351,7 +1352,8 @@
       rowBtn('Feriados', 'Nacionais automáticos e extras', openHolidays),
       rowBtn('Importar lançamentos', 'Colar texto como “08/10 190 60”', openImport),
       h('button', { class: 'item', onclick: openBackup }, h('span', { class: 'grow' }, h('b', null, 'Backup'), h('span', { class: 'sm mut' }, backupLabel())), backupLate() ? h('span', { class: 'pill warn' }, 'Atrasado') : null, icon('right')),
-      h('a', { class: 'item', href: '../mapa-das-dividas/', style: 'text-decoration:none;color:inherit' },
+      h('button', { class: 'item', onclick: openCloud }, h('span', { class: 'grow' }, h('b', null, 'Nuvem e sincronização'), h('span', { class: 'sm mut' }, cloudLabel())), icon('right')),
+      h('a', { class: 'item', href: '../respira/', style: 'text-decoration:none;color:inherit' },
         h('span', { class: 'grow' }, h('b', null, 'Respira'), h('span', { class: 'sm mut' }, 'Suas contas dia 10 e 20; pagamentos daqui entram lá')), icon('right')));
     const danger = h('section', { class: 'card stack' }, h('div', { class: 'sm mut' }, 'Apaga empresas, lançamentos, folgas e ajustes deste aparelho.'),
       twoStep('Limpar tudo', 'Sim, apagar tudo de vez', () => { S = C.blank(); ui.draft = null; ui.cal = null; save(); toast('Tudo apagado'); render(); }));
@@ -1674,6 +1676,68 @@
     const a = h('a', { href: URL.createObjectURL(blob), download: name });
     document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
     toast('Backup exportado');
+  }
+
+  /* ---------- nuvem (Firebase) ---------- */
+  const cloudLabel = () => {
+    if (!window.Cloud) return 'Sincronizar entre aparelhos';
+    const st = window.Cloud.status;
+    if (st === 'sincronizado') return `Sincronizado · ${window.Cloud.email || ''}`;
+    if (st === 'sincronizando') return 'Sincronizando…';
+    if (st === 'offline') return 'Sem internet — sincroniza quando voltar';
+    if (st === 'erro') return 'Não consegui sincronizar — toque para ver';
+    return window.Cloud.email ? `Conta ${window.Cloud.email}` : 'Entrar para sincronizar entre aparelhos';
+  };
+  function openCloud() {
+    if (testMode) { toast('Nuvem fica desligada no modo teste, para não misturar com seus dados reais', { long: true }); return; }
+    const body = h('div', { class: 'stack' });
+    function build() {
+      body.replaceChildren();
+      const logged = window.Cloud && window.Cloud.user;
+      if (logged) {
+        body.append(
+          h('div', { class: 'card stack' },
+            h('b', null, 'Conta conectada'),
+            h('div', { class: 'sm mut' }, window.Cloud.email || ''),
+            h('div', { class: 'sm mut' }, cloudLabel())),
+          h('button', { class: 'btn pri block', type: 'button', onclick: async () => { await window.Cloud.syncNow(); build(); toast('Sincronização conferida'); } }, 'Sincronizar agora'),
+          h('div', { class: 'sm mut' }, 'Seus dados sobem para a sua conta e aparecem em qualquer aparelho onde você entrar com o mesmo e-mail e senha. Sem internet, o app continua funcionando e sincroniza quando a conexão voltar.'),
+          twoStep('Sair da conta', 'Sair neste aparelho (os dados ficam)', async () => { await window.Cloud.signOut(); toast('Você saiu da conta neste aparelho'); build(); }));
+        return;
+      }
+      const emailIn = h('input', { type: 'email', autocomplete: 'email', placeholder: 'seu@email.com', 'aria-label': 'E-mail' });
+      const passIn = h('input', { type: 'password', autocomplete: 'current-password', placeholder: 'Sua senha', 'aria-label': 'Senha' });
+      const err = h('div', { class: 'sm', style: 'color:var(--bad)' });
+      const busy = h('div', { class: 'sm mut' });
+      const friendly = e => {
+        const m = String(e && e.code || e && e.message || e);
+        if (/wrong-password|invalid-credential|user-not-found/.test(m)) return 'E-mail ou senha não conferem. Se ainda não tem conta, toque em "Criar conta".';
+        if (/email-already-in-use/.test(m)) return 'Esse e-mail já tem conta. Toque em "Entrar".';
+        if (/weak-password/.test(m)) return 'Senha fraca: use pelo menos 6 caracteres.';
+        if (/invalid-email/.test(m)) return 'Confira o e-mail digitado.';
+        if (/network/.test(m)) return 'Sem internet agora. Tente de novo quando a conexão voltar.';
+        return 'Não deu certo agora. Tente de novo em instantes.';
+      };
+      const go = async fn => {
+        err.textContent = ''; busy.textContent = 'Conectando…';
+        try { await fn(emailIn.value.trim(), passIn.value); toast('Conta conectada — sincronizando seus dados'); build(); }
+        catch (e) { busy.textContent = ''; err.textContent = friendly(e); }
+      };
+      body.append(
+        h('div', { class: 'sm mut' }, 'Entre com e-mail e senha para guardar seus dados na nuvem e usar o mesmo Diárias em outro aparelho. Sem conta, o app continua funcionando só neste aparelho, como sempre.'),
+        field('E-mail', emailIn),
+        field('Senha', passIn),
+        err, busy,
+        h('button', { class: 'btn pri block', type: 'button', onclick: () => go(window.Cloud.signIn) }, 'Entrar'),
+        h('button', { class: 'btn block', type: 'button', onclick: () => go(window.Cloud.signUp) }, 'Criar conta'),
+        h('button', { class: 'btn block', type: 'button', onclick: async () => {
+          if (!emailIn.value.trim()) { err.textContent = 'Digite seu e-mail para receber o link de redefinir a senha.'; return; }
+          try { await window.Cloud.resetPassword(emailIn.value.trim()); toast('Link enviado para o seu e-mail'); }
+          catch (e) { err.textContent = friendly(e); }
+        } }, 'Esqueci minha senha'));
+    }
+    build();
+    openSheet('Nuvem e sincronização', body);
   }
 
   /* ---------- CLT ---------- */
@@ -2189,7 +2253,22 @@
       if (suppressPop) { suppressPop = false; return; }
       if (sheetEl) { sheetPushed = false; closeSheet(false, true); }
     });
-    document.addEventListener('visibilitychange', () => { if (!document.hidden && !sheetEl) render(); });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) return;
+      if (window.Cloud) window.Cloud.onVisible();
+      if (!sheetEl) render();
+    });
+    if (window.Cloud) window.Cloud.init({
+      getState: () => S,
+      setState: data => {
+        S = C.migrate(data); ui.draft = null;
+        try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (_) { /* ok */ }
+        applyAccent(); render();
+        toast('Dados atualizados da nuvem');
+      },
+      isTestMode: () => testMode,
+      onStatus: () => { if (ui.tab === 'biz' && !sheetEl) render(); }
+    });
   }
   window.__diarias = { get state() { return S; }, get testMode() { return testMode; }, ui, render, C, toggleTestMode };
   boot();
