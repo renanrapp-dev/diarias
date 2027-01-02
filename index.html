@@ -2682,6 +2682,7 @@ details.histmonth summary .paygroup-head{padding-bottom:2px}
       rowBtn('Importar lançamentos', 'Colar texto como “08/10 190 60”', openImport),
       h('button', { class: 'item', onclick: openBackup }, h('span', { class: 'grow' }, h('b', null, 'Backup'), h('span', { class: 'sm mut' }, backupLabel())), backupLate() ? h('span', { class: 'pill warn' }, 'Atrasado') : null, icon('right')),
       h('button', { class: 'item', onclick: openCloud }, h('span', { class: 'grow' }, h('b', null, 'Nuvem e sincronização'), h('span', { class: 'sm mut' }, cloudLabel())), icon('right')),
+      rowBtn('Enviar resumo para a Muse', 'Dias, recebido e a receber do mês', sendResumoMuse),
       h('a', { class: 'item', href: '../respira/', style: 'text-decoration:none;color:inherit' },
         h('span', { class: 'grow' }, h('b', null, 'Respira'), h('span', { class: 'sm mut' }, 'Suas contas dia 10 e 20; pagamentos daqui entram lá')), icon('right')));
     const danger = h('section', { class: 'card stack' }, h('div', { class: 'sm mut' }, 'Apaga empresas, lançamentos, folgas e ajustes deste aparelho.'),
@@ -3005,6 +3006,33 @@ details.histmonth summary .paygroup-head{padding-bottom:2px}
     const a = h('a', { href: URL.createObjectURL(blob), download: name });
     document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
     toast('Backup exportado');
+  }
+
+
+  /* ---------- resumo para a Muse ---------- */
+  function sendResumoMuse() {
+    if (testMode) { toast('Resumo fica desligado no modo teste, para não mandar dado de exemplo', { long: true }); return; }
+    const now = new Date(), y = now.getFullYear(), m = now.getMonth() + 1;
+    const ents = monthEntries(y, m);
+    const dias = new Set(ents.map(e => e.date)).size;
+    const totalMes = ents.reduce((s, e) => s + entryTotal(e), 0);
+    const ym = `${y}-${pad(m)}`;
+    let recebido = 0, aReceber = 0;
+    groups().forEach(g => {
+      if (!g.payDate || g.payDate.slice(0, 7) !== ym) return;
+      if (S.confirmed && S.confirmed[g.key] != null) recebido += receivedOf(g);
+      else aReceber += g.total;
+    });
+    const folgas = Object.keys(S.offs || {}).filter(d => d.slice(0, 7) === ym).length;
+    const goal = S.settings.goal;
+    const txt = `Muse, resumo do meu Diárias (${MONTHS[m - 1]} de ${y}):\n` +
+      `- Trabalhei ${dias} ${dias === 1 ? 'dia' : 'dias'} · total do mês ${money(totalMes)}\n` +
+      `- Já recebi ${money(recebido)} · a receber ${money(aReceber)}\n` +
+      `- Folgas no mês: ${folgas}\n` +
+      (goal ? `- Meta do mês: ${money(goal)} (${Math.round(totalMes / goal * 100)}% dela)\n` : '') +
+      'Marca meus pontos no Painel 2027 e me diz como estou.';
+    if (navigator.share) navigator.share({ title: 'Resumo para a Muse', text: txt }).catch(() => {});
+    else if (navigator.clipboard) navigator.clipboard.writeText(txt).then(() => toast('Resumo copiado. Cola na conversa com a Muse.'));
   }
 
   /* ---------- nuvem (Firebase) ---------- */
