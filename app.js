@@ -1350,15 +1350,11 @@
       rowBtn('Aparência', 'Cor do app e seu nome', openLook),
       rowBtn('Meta do mês', goal ? money(goal) : 'Opcional', openGoal),
       rowBtn('Feriados', 'Nacionais automáticos e extras', openHolidays),
-      rowBtn('Importar lançamentos', 'Colar texto como “08/10 190 60”', openImport),
-      h('button', { class: 'item', onclick: openBackup }, h('span', { class: 'grow' }, h('b', null, 'Backup'), h('span', { class: 'sm mut' }, backupLabel())), backupLate() ? h('span', { class: 'pill warn' }, 'Atrasado') : null, icon('right')),
       h('button', { class: 'item', onclick: openCloud }, h('span', { class: 'grow' }, h('b', null, 'Nuvem e sincronização'), h('span', { class: 'sm mut' }, cloudLabel())), icon('right')),
       rowBtn('Enviar resumo para a Muse', 'Dias, recebido e a receber do mês', sendResumoMuse),
       h('a', { class: 'item', href: '../respira/', style: 'text-decoration:none;color:inherit' },
         h('span', { class: 'grow' }, h('b', null, 'Respira'), h('span', { class: 'sm mut' }, 'Suas contas dia 10 e 20; pagamentos daqui entram lá')), icon('right')));
-    const danger = h('section', { class: 'card stack' }, h('div', { class: 'sm mut' }, 'Apaga empresas, lançamentos, folgas e ajustes deste aparelho.'),
-      twoStep('Limpar tudo', 'Sim, apagar tudo de vez', () => { S = C.blank(); ui.draft = null; ui.cal = null; save(); toast('Tudo apagado'); render(); }));
-    wrap.append(list, more, danger);
+wrap.append(list, more);
     return wrap;
   }
   function payShort(p) {
